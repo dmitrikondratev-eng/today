@@ -24,6 +24,16 @@
   #time { font-size:clamp(1.5rem, 4vw, 2.5rem); margin-top:.5rem; font-variant-numeric:tabular-nums; }
   #weather { margin-top:2rem; font-size:1.25rem; }
   #place { font-size:.9rem; opacity:.6; margin-top:.25rem; }
+  .linkBtn { margin-top:.4rem; background:none; border:none; color:inherit; opacity:.6; text-decoration:underline; font:inherit; font-size:.85rem; cursor:pointer; }
+  #locPanel { margin:.75rem auto 0; width:min(420px, 90vw); text-align:left; }
+  #locPanel[hidden] { display:none; }
+  #locForm { display:flex; gap:.5rem; }
+  #locPanel input { flex:1; font:inherit; font-size:16px; padding:.45rem .6rem; border-radius:8px; border:1px solid #a8a29e; background:transparent; color:inherit; }
+  #locPanel button { font:inherit; font-size:.9rem; border:1px solid #a8a29e; border-radius:8px; background:transparent; color:inherit; cursor:pointer; padding:.35rem .7rem; }
+  #locResults { list-style:none; padding:0; margin:.5rem 0; }
+  #locResults li button { width:100%; text-align:left; border:none; border-top:1px solid #a8a29e55; border-radius:0; padding:.5rem .2rem; }
+  #locResults .msg { opacity:.6; font-size:.9rem; padding:.4rem .2rem; }
+  .locActions { display:flex; gap:.5rem; flex-wrap:wrap; }
   #notes { margin:2.5rem auto 2rem; width:min(480px, 90vw); text-align:left; }
   #notes form { display:flex; gap:.5rem; }
   #notes textarea { flex:1; font:inherit; padding:.5rem; border-radius:8px; border:1px solid #a8a29e;
@@ -54,6 +64,18 @@
   <div id="time"></div>
   <div id="weather">Loading weather…</div>
   <div id="place"></div>
+  <button id="locBtn" type="button" class="linkBtn">Change location</button>
+  <div id="locPanel" hidden>
+    <form id="locForm">
+      <input id="locInput" type="search" placeholder="City, e.g. Ottawa or Paris" autocomplete="off">
+      <button type="submit">Search</button>
+    </form>
+    <ul id="locResults"></ul>
+    <div class="locActions">
+      <button type="button" id="locHere">Use my current location</button>
+      <button type="button" id="locCancel">Cancel</button>
+    </div>
+  </div>
   <section id="notes">
     <p>Notes</p>
     <form id="noteForm" style="margin-top:.5rem">
@@ -245,12 +267,55 @@
   });
   initNotes();
 
-  const fallback = () => loadWeather(43.6532, -79.3832, 'Toronto (default)');
-  if (navigator.geolocation) {
-    navigator.geolocation.getCurrentPosition(
-      p => loadWeather(p.coords.latitude, p.coords.longitude, 'Your location'),
-      fallback, { timeout: 8000 });
-  } else fallback();
+  // ---- Weather location: saved choice, else device location, else Toronto ----
+  const LOC_KEY = 'weatherLocation';
+  const getSavedLoc = () => { try { return JSON.parse(localStorage.getItem(LOC_KEY)); } catch (e) { return null; } };
+  function startWeather() {
+    document.getElementById('weather').textContent = 'Loading weather…';
+    const saved = getSavedLoc();
+    if (saved) return loadWeather(saved.lat, saved.lon, saved.label);
+    const fallback = () => loadWeather(43.6532, -79.3832, 'Toronto (default)');
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        p => loadWeather(p.coords.latitude, p.coords.longitude, 'Your location'),
+        fallback, { timeout: 8000 });
+    } else fallback();
+  }
+
+  const locPanel = document.getElementById('locPanel');
+  const locResults = document.getElementById('locResults');
+  document.getElementById('locBtn').onclick = () => {
+    locPanel.hidden = !locPanel.hidden;
+    if (!locPanel.hidden) { locResults.innerHTML = ''; document.getElementById('locInput').focus(); }
+  };
+  document.getElementById('locCancel').onclick = () => { locPanel.hidden = true; };
+  document.getElementById('locHere').onclick = () => {
+    localStorage.removeItem(LOC_KEY); locPanel.hidden = true; startWeather();
+  };
+  document.getElementById('locForm').onsubmit = async e => {
+    e.preventDefault();
+    const q = document.getElementById('locInput').value.trim();
+    if (!q) return;
+    locResults.innerHTML = '<li class="msg">Searching…</li>';
+    try {
+      const r = await fetch('https://geocoding-api.open-meteo.com/v1/search?count=6&language=en&format=json&name=' + encodeURIComponent(q));
+      const found = (await r.json()).results || [];
+      locResults.innerHTML = '';
+      if (!found.length) { locResults.innerHTML = '<li class="msg">No places found. Try a different spelling.</li>'; return; }
+      for (const f of found) {
+        const label = [f.name, f.admin1, f.country].filter(Boolean).join(', ');
+        const li = document.createElement('li');
+        const b = document.createElement('button'); b.type = 'button'; b.textContent = label;
+        b.onclick = () => {
+          localStorage.setItem(LOC_KEY, JSON.stringify({ lat: f.latitude, lon: f.longitude, label }));
+          locPanel.hidden = true; document.getElementById('locInput').value = '';
+          startWeather();
+        };
+        li.appendChild(b); locResults.appendChild(li);
+      }
+    } catch (err) { locResults.innerHTML = '<li class="msg">Search failed. Check your connection and try again.</li>'; }
+  };
+  startWeather();
 </script>
 </body>
 </html>
