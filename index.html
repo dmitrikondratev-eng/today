@@ -24,6 +24,7 @@
   #time { font-size:clamp(1.5rem, 4vw, 2.5rem); margin-top:.5rem; font-variant-numeric:tabular-nums; }
   #weather { margin-top:2rem; font-size:1.25rem; }
   #place { font-size:.9rem; opacity:.6; margin-top:.25rem; }
+  .linkBtn[hidden] { display:none; }
   .linkBtn { margin-top:.4rem; background:none; border:none; color:inherit; opacity:.6; text-decoration:underline; font:inherit; font-size:.85rem; cursor:pointer; }
   #locPanel { margin:.75rem auto 0; width:min(420px, 90vw); text-align:left; }
   #locPanel[hidden] { display:none; }
@@ -34,6 +35,8 @@
   #locResults li button { width:100%; text-align:left; border:none; border-top:1px solid #a8a29e55; border-radius:0; padding:.5rem .2rem; }
   #locResults .msg { opacity:.6; font-size:.9rem; padding:.4rem .2rem; }
   .locActions { display:flex; gap:.5rem; flex-wrap:wrap; }
+  .notesHead { display:flex; justify-content:space-between; align-items:baseline; }
+  .notesHead .linkBtn { margin:0; }
   #notes { margin:2.5rem auto 2rem; width:min(480px, 90vw); text-align:left; }
   #notes form { display:flex; gap:.5rem; }
   #notes textarea { flex:1; font:inherit; padding:.5rem; border-radius:8px; border:1px solid #a8a29e;
@@ -77,7 +80,7 @@
     </div>
   </div>
   <section id="notes">
-    <p>Notes</p>
+    <div class="notesHead"><p>Notes</p><button type="button" id="exportBtn" class="linkBtn">Export notes</button></div>
     <form id="noteForm" style="margin-top:.5rem">
       <textarea id="noteText" placeholder="Write a note…"></textarea>
       <label class="photoBtn" title="Attach photo">Photo<input type="file" id="notePhoto" accept="image/*" hidden></label>
@@ -266,6 +269,28 @@
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) document.getElementById('noteForm').requestSubmit();
   });
   initNotes();
+
+  // ---- Export: one JSON file with every note and its photo embedded ----
+  const exportBtn = document.getElementById('exportBtn');
+  if (native) exportBtn.hidden = true;        // the Mac/iPhone apps keep their own files
+  exportBtn.onclick = () => {
+    if (!notes.length) { alert('There are no notes to export yet.'); return; }
+    const data = {
+      app: 'Today', version: 1, exportedAt: new Date().toISOString(),
+      notes: notes.map(n => ({
+        text: n.text, created: new Date(n.created).toISOString(),
+        edited: n.edited ? new Date(n.edited).toISOString() : null,
+        weather: n.weather || null, photo: n.photo || null   // photo is a JPEG data URL
+      }))
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    const d = new Date(), pad = x => String(x).padStart(2, '0');
+    a.download = `today-notes-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.json`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  };
 
   // ---- Weather location: saved choice, else device location, else Toronto ----
   const LOC_KEY = 'weatherLocation';
