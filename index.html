@@ -59,7 +59,15 @@
   #photoPreview { max-width:120px; max-height:120px; border-radius:6px; margin-top:.5rem; display:block; }
   #photoPreview[hidden] { display:none; }
   #notes li img { display:block; max-width:100%; border-radius:6px; margin-top:.4rem; }
+  #account { margin:.5rem 0 1rem; font-size:.9rem; }
+  #account[hidden], #authForm[hidden], #syncBanner[hidden] { display:none; }
+  #authForm { display:flex; flex-wrap:wrap; gap:.5rem; margin-top:.5rem; }
+  #authForm input { flex:1 1 180px; font:inherit; font-size:16px; padding:.45rem .6rem; border-radius:8px; border:1px solid #a8a29e; background:transparent; color:inherit; }
+  #authForm button, #syncBanner button { font:inherit; font-size:.9rem; border:1px solid #a8a29e; border-radius:8px; background:transparent; color:inherit; cursor:pointer; padding:.35rem .7rem; }
+  #authMsg { width:100%; opacity:.7; font-size:.85rem; min-height:1em; }
+  #syncBanner { margin:.5rem 0; padding:.6rem .7rem; border:1px dashed #a8a29e; border-radius:8px; font-size:.9rem; display:flex; gap:.6rem; align-items:center; flex-wrap:wrap; }
 </style>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
 <main>
@@ -83,6 +91,18 @@
   <section id="notes">
     <div class="notesHead"><p>Notes</p><span class="headBtns"><button type="button" id="importBtn" class="linkBtn">Import notes</button><button type="button" id="exportBtn" class="linkBtn">Export notes</button></span></div>
     <input type="file" id="importFile" accept=".json,application/json" hidden>
+    <div id="account" hidden>
+      <div id="acctStatus"></div>
+      <form id="authForm" hidden>
+        <input id="authEmail" type="email" placeholder="Email" autocomplete="email" required>
+        <input id="authPass" type="password" placeholder="Password (6+ characters)" autocomplete="current-password" minlength="6" required>
+        <button type="submit" id="signInBtn">Sign in</button>
+        <button type="button" id="signUpBtn">Create account</button>
+        <button type="button" id="resetBtn" class="linkBtn">Forgot password?</button>
+        <div id="authMsg"></div>
+      </form>
+      <div id="syncBanner" hidden><span id="syncText"></span><button type="button" id="syncBtn">Upload to my account</button></div>
+    </div>
     <form id="noteForm" style="margin-top:.5rem">
       <textarea id="noteText" placeholder="Write a note…"></textarea>
       <label class="photoBtn" title="Attach photo">Photo<input type="file" id="notePhoto" accept="image/*" hidden></label>
@@ -133,7 +153,12 @@
   });
   async function idbGet(k) { const db = await idb(); return new Promise(r => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => r(q.result); q.onerror = () => r(undefined); }); }
   async function idbSet(k, v) { const db = await idb(); return new Promise((r, j) => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = r; t.onerror = () => j(t.error); }); }
-  const photoSrc = n => n.photoFile ? 'todayimg://photo/' + n.photoFile : n.photo;
+  const SUPABASE_URL = 'https://beqihyolocmeaqrdpsok.supabase.co';
+  const SUPABASE_KEY = 'sb_publishable_G9RtkSZyLgAIb3_EQ4hQkg_SypScR_B';   // publishable key: safe in the page
+  const sb = (!native && window.supabase) ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
+  let cloudUser = null;                         // set while signed in: notes live in Supabase
+  const hasPhoto = n => !!(n.photo || n.photoFile || n.photoPath);
+  const photoSrc = n => n.photoFile ? 'todayimg://photo/' + n.photoFile : (n.photoUrl || n.photo);
 
   function renderNotes() {
     const list = document.getElementById('noteList');
@@ -142,7 +167,7 @@
       const li = document.createElement('li');
       const span = document.createElement('span');
       span.textContent = n.text;
-      if (n.photo || n.photoFile) { const img = document.createElement('img'); img.src = photoSrc(n); span.appendChild(img); }
+      if (hasPhoto(n)) { const img = document.createElement('img'); img.src = photoSrc(n); span.appendChild(img); }
       const meta = document.createElement('small');
       meta.textContent = new Date(n.created).toLocaleString() + (n.edited ? ' · edited ' + new Date(n.edited).toLocaleString() : '');
       span.appendChild(meta);
@@ -158,13 +183,13 @@
         ta.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) save.click(); if (e.key === 'Escape') renderNotes(); });
         let newPhoto;                 // undefined = unchanged, null = remove, string = new photo
         const pv = document.createElement('img');
-        const hasPhoto = !!(n.photo || n.photoFile);
-        if (hasPhoto) pv.src = photoSrc(n); else pv.hidden = true;
+        const hadPhoto = hasPhoto(n);
+        if (hadPhoto) pv.src = photoSrc(n); else pv.hidden = true;
         const pick = document.createElement('label'); pick.className = 'photoBtn small';
-        pick.textContent = hasPhoto ? 'Replace photo' : 'Add photo';
+        pick.textContent = hadPhoto ? 'Replace photo' : 'Add photo';
         const fin = document.createElement('input'); fin.type = 'file'; fin.accept = 'image/*'; fin.hidden = true;
         pick.appendChild(fin);
-        const rm = document.createElement('button'); rm.type = 'button'; rm.textContent = 'Remove photo'; rm.hidden = !hasPhoto;
+        const rm = document.createElement('button'); rm.type = 'button'; rm.textContent = 'Remove photo'; rm.hidden = !hadPhoto;
         fin.onchange = async () => {
           if (!fin.files[0]) return;
           newPhoto = await processPhoto(fin.files[0]);
@@ -173,10 +198,10 @@
         rm.onclick = () => { newPhoto = null; pv.hidden = true; rm.hidden = true; pick.firstChild.textContent = 'Add photo'; };
         const prow = document.createElement('div'); prow.className = 'prow'; prow.append(pick, rm);
         save.onclick = async () => {
-          const willHavePhoto = newPhoto === undefined ? hasPhoto : !!newPhoto;
+          const willHavePhoto = newPhoto === undefined ? hadPhoto : !!newPhoto;
           if (!ta.value.trim() && !willHavePhoto) return;
           if (newPhoto !== undefined) await storePhoto(n, newPhoto);
-          n.text = ta.value.trim(); n.edited = Date.now(); await persist();
+          n.text = ta.value.trim(); n.edited = Date.now(); await persist({ save: [n] });
         };
         const box = document.createElement('span');
         box.append(ta, pv, prow);
@@ -190,14 +215,31 @@
       del.onclick = async () => {
         const [gone] = notes.splice(i, 1);
         if (native && gone.photoFile) await call('deletePhoto', { name: gone.photoFile });
-        await persist();
+        await persist({ del: [gone] });
       };
       btns.append(edit, del);
       li.append(span, btns);
       list.appendChild(li);
     });
   }
-  async function persist() {
+  const toRow = n => ({ id: n.id, text: n.text || '', weather: n.weather || null, photo_path: n.photoPath || null,
+    created_at: new Date(n.created).toISOString(), edited_at: n.edited ? new Date(n.edited).toISOString() : null });
+  async function persist(changes = {}) {
+    if (cloudUser) {
+      try {
+        for (const n of changes.save || []) {
+          if (!n.id) n.id = crypto.randomUUID();
+          const { error } = await sb.from('notes').upsert(toRow(n));
+          if (error) throw error;
+        }
+        for (const n of changes.del || []) {
+          if (n.photoPath) await sb.storage.from('photos').remove([n.photoPath]);
+          if (n.id) { const { error } = await sb.from('notes').delete().eq('id', n.id); if (error) throw error; }
+        }
+      } catch (e) { alert('Couldn\'t save to your account: ' + (e.message || e) + '\nReloading your notes from the server.'); await loadCloudNotes(); }
+      renderNotes();
+      return;
+    }
     if (native) await call('save', { json: JSON.stringify(notes) });
     else {
       try { await idbSet('notes', notes); }
@@ -215,6 +257,8 @@
         await persist();
         localStorage.removeItem('notes');
       }
+    } else if (cloudUser) {
+      await loadCloudNotes();
     } else {
       notes = (await idbGet('notes')) || [];
       const old = JSON.parse(localStorage.getItem('notes') || '[]');
@@ -222,6 +266,20 @@
     }
     if (!native && navigator.storage && navigator.storage.persist) navigator.storage.persist();
     renderNotes();
+    updateSyncBanner();
+  }
+
+  async function loadCloudNotes() {
+    const { data, error } = await sb.from('notes').select('*').order('created_at', { ascending: false });
+    if (error) { alert('Couldn\'t load notes from your account: ' + error.message); notes = []; return; }
+    notes = data.map(r => ({ id: r.id, text: r.text, weather: r.weather, photoPath: r.photo_path,
+      created: Date.parse(r.created_at), edited: r.edited_at ? Date.parse(r.edited_at) : null }));
+    const paths = notes.filter(n => n.photoPath).map(n => n.photoPath);
+    if (paths.length) {
+      const { data: urls } = await sb.storage.from('photos').createSignedUrls(paths, 60 * 60 * 12);
+      const byPath = new Map((urls || []).map(u => [u.path, u.signedUrl]));
+      for (const n of notes) if (n.photoPath) n.photoUrl = byPath.get(n.photoPath);
+    }
   }
 
   function processPhoto(file) {
@@ -241,6 +299,17 @@
     });
   }
   async function storePhoto(n, dataUrl) {      // set/replace/remove (dataUrl null) a note's photo
+    if (cloudUser) {
+      if (n.photoPath) await sb.storage.from('photos').remove([n.photoPath]);
+      delete n.photoPath; delete n.photoUrl; delete n.photo;
+      if (!dataUrl) return;
+      const blob = await (await fetch(dataUrl)).blob();
+      const path = `${cloudUser.id}/${crypto.randomUUID()}.jpg`;
+      const { error } = await sb.storage.from('photos').upload(path, blob, { contentType: 'image/jpeg' });
+      if (error) throw new Error('Photo upload failed: ' + error.message);
+      n.photoPath = path; n.photoUrl = dataUrl;
+      return;
+    }
     if (native && n.photoFile) await call('deletePhoto', { name: n.photoFile });
     delete n.photoFile; delete n.photo;
     if (!dataUrl) return;
@@ -261,16 +330,17 @@
     const t = document.getElementById('noteText');
     if (!t.value.trim() && !pendingPhoto) return;
     const note = { text: t.value.trim(), created: Date.now(), weather: currentWeather };
-    if (pendingPhoto) await storePhoto(note, pendingPhoto);
+    try { if (pendingPhoto) await storePhoto(note, pendingPhoto); }
+    catch (err) { alert(err.message || err); return; }
     notes.unshift(note);
     t.value = ''; pendingPhoto = null; preview.hidden = true;
     document.getElementById('notePhoto').value = '';
-    await persist();
+    await persist({ save: [note] });
   };
   document.getElementById('noteText').addEventListener('keydown', e => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) document.getElementById('noteForm').requestSubmit();
   });
-  initNotes();
+  if (!sb) initNotes();          // with Supabase, sign-in state decides where notes load from (below)
 
   // ---- Export: one JSON file with every note and its photo embedded ----
   const exportBtn = document.getElementById('exportBtn');
@@ -287,24 +357,9 @@
     let data;
     try { data = JSON.parse(await file.text()); } catch (e) { alert('That file isn\'t a Today export (it couldn\'t be read).'); return; }
     if (!data || data.app !== 'Today' || !Array.isArray(data.notes)) { alert('That file isn\'t a Today export.'); return; }
-    const toMs = v => v == null ? null : (typeof v === 'number' ? v : (Date.parse(v) || null));
-    const key = n => toMs(n.created) + '|' + (n.text || '');
-    const have = new Set(notes.map(key));
-    let added = 0, skipped = 0;
     importBtn.disabled = true; importBtn.textContent = 'Importing…';
     try {
-      for (const n of data.notes) {
-        const created = toMs(n.created) || Date.now();
-        const note = { text: String(n.text || ''), created };
-        if (n.edited) note.edited = toMs(n.edited);
-        if (n.weather) note.weather = String(n.weather);
-        if (have.has(key(note))) { skipped++; continue; }
-        if (typeof n.photo === 'string' && n.photo.startsWith('data:image/')) await storePhoto(note, n.photo);
-        if (!note.text && !note.photo && !note.photoFile) { skipped++; continue; }
-        notes.push(note); have.add(key(note)); added++;
-      }
-      notes.sort((a, b) => b.created - a.created);
-      await persist();
+      const { added, skipped } = await importNotes(data.notes);
       alert(`Imported ${added} note${added === 1 ? '' : 's'}` + (skipped ? `, skipped ${skipped} already here or empty.` : '.'));
     } catch (e) {
       alert('Import stopped: ' + (e.message || e));
@@ -312,20 +367,54 @@
     } finally { importBtn.disabled = false; importBtn.textContent = 'Import notes'; }
   };
 
+  // Adds notes in export format (or raw local notes); skips ones already present. Saves as it goes.
+  async function importNotes(list) {
+    const toMs = v => v == null ? null : (typeof v === 'number' ? v : (Date.parse(v) || null));
+    const key = n => toMs(n.created) + '|' + (n.text || '');
+    const have = new Set(notes.map(key));
+    let added = 0, skipped = 0;
+    const saved = [];
+    try {
+      for (const n of list) {
+        const created = toMs(n.created) || Date.now();
+        const note = { text: String(n.text || ''), created };
+        if (n.edited) note.edited = toMs(n.edited);
+        if (n.weather) note.weather = String(n.weather);
+        if (have.has(key(note))) { skipped++; continue; }
+        if (typeof n.photo === 'string' && n.photo.startsWith('data:image/')) await storePhoto(note, n.photo);
+        if (!hasPhoto(note) && !note.text) { skipped++; continue; }
+        notes.push(note); have.add(key(note)); saved.push(note); added++;
+      }
+    } finally {
+      notes.sort((a, b) => b.created - a.created);
+      await persist({ save: saved });
+    }
+    return { added, skipped };
+  }
+
   exportBtn.onclick = async () => {
     if (!notes.length) { alert('There are no notes to export yet.'); return; }
     if (native) {                                // iPhone app: builds the file and opens the share sheet
       try { await call('export'); } catch (e) { alert('Export failed: ' + e.message); }
       return;
     }
-    const data = {
-      app: 'Today', version: 1, exportedAt: new Date().toISOString(),
-      notes: notes.map(n => ({
+    const toDataUrl = async url => {
+      if (!url || url.startsWith('data:')) return url || null;
+      const b = await (await fetch(url)).blob();
+      return await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); });
+    };
+    exportBtn.textContent = 'Exporting…';
+    let out;
+    try {
+      out = [];
+      for (const n of notes) out.push({
         text: n.text, created: new Date(n.created).toISOString(),
         edited: n.edited ? new Date(n.edited).toISOString() : null,
-        weather: n.weather || null, photo: n.photo || null   // photo is a JPEG data URL
-      }))
-    };
+        weather: n.weather || null, photo: await toDataUrl(n.photo || n.photoUrl)   // JPEG data URL
+      });
+    } catch (e) { alert('Export failed while fetching photos: ' + (e.message || e)); return; }
+    finally { exportBtn.textContent = 'Export notes'; }
+    const data = { app: 'Today', version: 1, exportedAt: new Date().toISOString(), notes: out };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -334,6 +423,83 @@
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   };
+
+  // ---- Account (web only): sign in to keep notes in Supabase ----
+  const acct = document.getElementById('account'), acctStatus = document.getElementById('acctStatus');
+  const authForm = document.getElementById('authForm'), authMsg = document.getElementById('authMsg');
+  const syncBanner = document.getElementById('syncBanner');
+  const appUrl = location.origin + location.pathname;
+  function renderAccount() {
+    acctStatus.replaceChildren();
+    if (cloudUser) {
+      acctStatus.append('Synced to your account (' + cloudUser.email + ') · ');
+      const out = document.createElement('button'); out.type = 'button'; out.className = 'linkBtn'; out.textContent = 'Sign out';
+      out.onclick = async () => { await sb.auth.signOut(); };
+      acctStatus.append(out);
+      authForm.hidden = true;
+    } else {
+      acctStatus.append('Notes are saved in this browser only · ');
+      const inBtn = document.createElement('button'); inBtn.type = 'button'; inBtn.className = 'linkBtn';
+      inBtn.textContent = authForm.hidden ? 'Sign in to sync' : 'Hide sign-in';
+      inBtn.onclick = () => { authForm.hidden = !authForm.hidden; authMsg.textContent = ''; renderAccount(); };
+      acctStatus.append(inBtn);
+    }
+  }
+  async function updateSyncBanner() {
+    if (!sb || !cloudUser) { syncBanner.hidden = true; return; }
+    const local = (await idbGet('notes')) || [];
+    syncBanner.hidden = !local.length;
+    document.getElementById('syncText').textContent =
+      `${local.length} note${local.length === 1 ? ' is' : 's are'} saved only in this browser.`;
+  }
+  if (sb) {
+    acct.hidden = false;
+    const creds = () => ({ email: document.getElementById('authEmail').value.trim(), password: document.getElementById('authPass').value });
+    authForm.onsubmit = async e => {
+      e.preventDefault(); authMsg.textContent = 'Signing in…';
+      const { error } = await sb.auth.signInWithPassword(creds());
+      authMsg.textContent = error ? (error.message === 'Email not confirmed' ? 'Please confirm your email first, using the link we sent.' : error.message) : '';
+    };
+    document.getElementById('signUpBtn').onclick = async () => {
+      const c = creds();
+      if (!c.email || c.password.length < 6) { authMsg.textContent = 'Enter an email and a password of at least 6 characters.'; return; }
+      authMsg.textContent = 'Creating account…';
+      const { data, error } = await sb.auth.signUp({ ...c, options: { emailRedirectTo: appUrl } });
+      authMsg.textContent = error ? error.message : (data.session ? '' : 'Check your email and click the confirmation link, then sign in.');
+    };
+    document.getElementById('resetBtn').onclick = async () => {
+      const email = document.getElementById('authEmail').value.trim();
+      if (!email) { authMsg.textContent = 'Type your email above first.'; return; }
+      const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: appUrl });
+      authMsg.textContent = error ? error.message : 'If that email has an account, a reset link is on its way.';
+    };
+    document.getElementById('syncBtn').onclick = async () => {
+      const local = (await idbGet('notes')) || [];
+      if (!local.length) return updateSyncBanner();
+      const btn = document.getElementById('syncBtn'); btn.disabled = true; btn.textContent = 'Uploading…';
+      try {
+        const { added, skipped } = await importNotes(local);
+        await idbSet('notes', []);
+        alert(`Uploaded ${added} note${added === 1 ? '' : 's'} to your account` + (skipped ? ` (${skipped} were already there).` : '.') + ' They\'ve been removed from this browser\'s local storage.');
+      } catch (e) { alert('Upload stopped: ' + (e.message || e) + '\nYour local notes were kept.'); }
+      finally { btn.disabled = false; btn.textContent = 'Upload to my account'; updateSyncBanner(); }
+    };
+    sb.auth.onAuthStateChange((event, session) => {
+      const u = session ? session.user : null;
+      if (event === 'PASSWORD_RECOVERY') {
+        setTimeout(async () => {
+          const pw = prompt('Choose a new password (6+ characters):');
+          if (pw) { const { error } = await sb.auth.updateUser({ password: pw }); alert(error ? error.message : 'Password updated.'); }
+        }, 0);
+      }
+      if ((u && u.id) === (cloudUser && cloudUser.id) && event !== 'INITIAL_SESSION') return;
+      cloudUser = u;
+      renderAccount();
+      setTimeout(initNotes, 0);       // load from Supabase when signed in, from this browser when not
+    });
+  } else if (!native) {
+    // Supabase library didn't load (offline?): stay in local mode
+  }
 
   // ---- Weather location: saved choice, else device location, else Toronto ----
   const LOC_KEY = 'weatherLocation';
