@@ -272,9 +272,13 @@
 
   // ---- Export: one JSON file with every note and its photo embedded ----
   const exportBtn = document.getElementById('exportBtn');
-  if (native) exportBtn.hidden = true;        // the Mac/iPhone apps keep their own files
-  exportBtn.onclick = () => {
+  if (native && !window.todayNativeExport) exportBtn.hidden = true;   // Mac app: not yet
+  exportBtn.onclick = async () => {
     if (!notes.length) { alert('There are no notes to export yet.'); return; }
+    if (native) {                                // iPhone app: builds the file and opens the share sheet
+      try { await call('export'); } catch (e) { alert('Export failed: ' + e.message); }
+      return;
+    }
     const data = {
       app: 'Today', version: 1, exportedAt: new Date().toISOString(),
       notes: notes.map(n => ({
